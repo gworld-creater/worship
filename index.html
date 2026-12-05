@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>예배 반주</title>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#2f5d8a"><link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#1d2430;--sub:#6b7280;--acc:#2f5d8a;--line:#ddd8cd}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1c2129;--ink:#eef0f4;--sub:#9aa3b2;--acc:#6ea8e0;--line:#2e3541}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 system-ui,sans-serif;padding:0 12px 310px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:48px;min-width:48px}
+h1{font-size:22px;margin:16px 0 10px}.add{display:block;text-align:center;background:var(--acc);color:#fff;border-radius:12px;padding:14px;font-weight:700}
+li{display:flex;gap:6px;align-items:stretch;margin:8px 0}ol{list-style:none;padding:0}
+.song{flex:1;text-align:left;padding:14px;min-width:0;overflow-wrap:anywhere}.on .song{border:3px solid var(--acc);font-weight:700}
+#empty,#msg{color:var(--sub)}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);padding:10px 12px 14px}
+#now{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}input[type=range]{width:100%;accent-color:var(--acc)}
+.row{display:flex;gap:8px;margin-top:6px}.row button{flex:1}#play{background:var(--acc);color:#fff;font-weight:700;flex:2}
+.opt{white-space:nowrap;display:flex;gap:14px;align-items:center;font-size:15px;margin-top:8px}.opt label{display:flex;gap:6px;align-items:center}
+#fade.active{background:#e8850c;border-color:#e8850c;color:#fff;font-weight:700}
+select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px;min-height:48px;width:100%;padding:0 10px}
+.lists{margin-bottom:10px}.lists .row{margin:6px 0 0}#install{width:100%;margin-bottom:10px}.opt button{min-height:40px}#rate{flex:1;min-width:0}
+#fade{white-space:nowrap;font-size:15px;padding:0 4px}
+</style></head><body>
+<h1>예배 반주</h1>
+<button id="install" hidden>📲 휴대폰에 앱 설치</button>
+<div class="lists"><select id="sel" aria-label="예배 목록"></select><div class="row"><button id="newl">＋ 새 목록</button><button id="ren">이름 변경</button><button id="dell">목록 삭제</button></div></div>
+<label class="add">＋ mp3 파일 넣기<input id="file" type="file" accept="audio/*,.mp3" multiple hidden></label>
+<p id="msg" role="status"></p>
+<p id="empty">아직 곡이 없습니다. 위 버튼을 눌러 휴대폰의 mp3 파일을 넣으세요.</p>
+<ol id="list"></ol>
+<footer>
+<div id="now">선택한 곡 없음</div>
+<input id="seek" type="range" min="0" max="1000" value="0" aria-label="재생 위치">
+<div id="time">0:00 / 0:00</div>
+<div class="row"><button id="stop">■ 정지</button><button id="play">▶ 재생</button><button id="fade">페이드아웃</button></div>
+<div class="opt"><label><input id="loop" type="checkbox">반복</label><label><input id="next" type="checkbox">이어서 재생</label></div>
+<div class="opt">빠르기<input id="rate" type="range" min="70" max="130" value="100" aria-label="빠르기"><span id="rv">100%</span><button id="r1">원래</button></div>
+<div class="opt">음량<input id="vol" type="range" min="0" max="100" value="100" aria-label="음량"></div>
+</footer>
+<script>
+const $=id=>document.getElementById(id),a=new Audio();
+let lists=[],lid=null,songs=[],cur=null,db=null,url=null,ft=null,lock=null,delId=null;
+const say=t=>$('msg').textContent=t;
+const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'0:00';
+function open(){return new Promise((ok,no)=>{const r=indexedDB.open('worship-pwa',1);r.onupgradeneeded=()=>{r.result.createObjectStore('lists',{keyPath:'id'});r.result.createObjectStore('files')};r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
+const files=new Map();
+function tx(fn){if(!db)return;const fail=()=>say('저장하지 못했습니다. 휴대폰 저장공간을 확인하세요.');try{const t=db.transaction(['lists','files'],'readwrite');t.onabort=fail;fn(t.objectStore('lists'),t.objectStore('files'))}catch(e){fail()}}
+function save(){tx(l=>{l.clear();lists.forEach((x,i)=>l.put({...x,order:i}))})}
+function drawLists(){const e=$('sel');e.textContent='';lists.forEach(x=>e.add(new Option(x.name+' ('+x.songs.length+'곡)',x.id)));e.value=lid}
+function clearNow(){halt();a.removeAttribute('src');a.load();cur=null;$('now').textContent='선택한 곡 없음';$('seek').value=0;$('time').textContent='0:00 / 0:00';setRate(100)}
+function pick(id){clearNow();lid=id;songs=lists.find(x=>x.id===id).songs;try{localStorage.setItem('lid',id)}catch(e){}draw()}
+function setRate(v){$('rate').value=v;$('rv').textContent=v+'%';a.defaultPlaybackRate=a.playbackRate=v/100;a.preservesPitch=true}
+function btn(text,label,fn,cls){const b=document.createElement('button');b.textContent=text;b.setAttribute('aria-label',label);b.onclick=fn;if(cls)b.className=cls;return b}
+function draw(){drawLists();const l=$('list');l.textContent='';$('empty').hidden=songs.length>0;
+songs.forEach((s,i)=>{const li=document.createElement('li');if(s.id===cur)li.className='on';
+li.append(btn((i+1)+'. '+s.name,s.name+' 재생',()=>start(s.id),'song'),
+btn('↑','위로',()=>{if(!i)return;[songs[i-1],songs[i]]=[songs[i],songs[i-1]];save();draw()}),
+btn(delId===s.id?'삭제?':'✕','삭제',()=>{if(delId!==s.id){delId=s.id;draw();setTimeout(()=>{if(delId===s.id){delId=null;draw()}},3000);return}
+if(cur===s.id)clearNow();songs.splice(i,1);files.delete(s.id);tx((l,f)=>f.delete(s.id));save();draw()}));l.append(li)})}
+function mark(on){const b=$('fade');b.classList.toggle('active',on);b.setAttribute('aria-pressed',on);b.textContent=on?'끄는 중':'페이드아웃'}
+function endFade(){clearInterval(ft);ft=null;mark(false);a.volume=$('vol').value/100}
+function load(id){const s=songs.find(x=>x.id===id),blob=files.get(id);if(!s||!blob)return false;endFade();cur=id;if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(blob);a.src=url;setRate(s.rate||100);$('now').textContent=s.name;draw();return true}
+function go(){endFade();a.play().catch(()=>say('이 파일을 재생하지 못했습니다.'))}
+function start(id){say('');if(load(id))go()}
+function halt(){endFade();a.pause();if(a.src)a.currentTime=0}
+$('file').onchange=e=>{for(const f of e.target.files){const id=uid();files.set(id,f);songs.push({id,name:f.name.replace(/\.[^.]+$/,'')});tx((l,s)=>s.put(f,id))}e.target.value='';save();draw()};
+$('sel').onchange=()=>pick($('sel').value);
+$('newl').onclick=()=>{const n=(prompt('새 목록 이름 (예: 금요기도회)')||'').trim();if(!n)return;const x={id:uid(),name:n,songs:[]};lists.push(x);pick(x.id);save()};
+$('ren').onclick=()=>{const x=lists.find(x=>x.id===lid),n=(prompt('목록 이름',x.name)||'').trim();if(!n)return;x.name=n;save();draw()};
+$('dell').onclick=()=>{if(lists.length<2){say('목록은 하나 이상 있어야 합니다.');return}const x=lists.find(x=>x.id===lid);if(!confirm('"'+x.name+'" 목록과 그 안의 '+x.songs.length+'곡을 삭제할까요?'))return;x.songs.forEach(s=>{files.delete(s.id);tx((l,f)=>f.delete(s.id))});lists=lists.filter(y=>y!==x);pick(lists[0].id);save()};
+function rate(v){setRate(v);const s=songs.find(x=>x.id===cur);if(s){s.rate=v;save()}}
+$('rate').oninput=()=>rate(+$('rate').value);
+$('r1').onclick=()=>rate(100);
+$('play').onclick=()=>{if(!cur){if(songs[0])start(songs[0].id);return}a.paused?go():(endFade(),a.pause())};
+$('stop').onclick=halt;
+$('fade').onclick=()=>{if(ft){endFade();return}if(a.paused)return;mark(true);const from=a.volume;let n=0;ft=setInterval(()=>{n++;a.volume=Math.max(0,from*(1-n/60));if(n>=60)halt()},100)};
+$('vol').oninput=()=>{endFade();};
+$('loop').onchange=()=>a.loop=$('loop').checked;
+$('seek').oninput=()=>{if(a.duration)a.currentTime=$('seek').value/1000*a.duration};
+a.ontimeupdate=a.onloadedmetadata=()=>{$('seek').value=a.duration?a.currentTime/a.duration*1000:0;$('time').textContent=fmt(a.currentTime)+' / '+fmt(a.duration)};
+async function wake(){try{if(!a.paused)lock=await navigator.wakeLock.request('screen')}catch(e){}}
+a.onplay=()=>{$('play').textContent='❚❚ 잠시 멈춤';wake()};
+a.onpause=()=>{$('play').textContent='▶ 재생';try{lock&&lock.release()}catch(e){}lock=null};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake()});
+a.onended=()=>{const i=songs.findIndex(x=>x.id===cur),n=songs[i+1];if(n){if($('next').checked)start(n.id);else load(n.id)}};
+function init(){if(!lists.length){lists=['주일예배','수요예배'].map(name=>({id:uid(),name,songs:[]}));save()}let w;try{w=localStorage.getItem('lid')}catch(e){}pick(lists.some(x=>x.id===w)?w:lists[0].id)}
+(async()=>{try{db=await open();const t=db.transaction(['lists','files']),q=t.objectStore('lists').getAll(),c=t.objectStore('files').openCursor();c.onsuccess=()=>{const k=c.result;if(k){files.set(k.key,k.value);k.continue()}};t.oncomplete=()=>{lists=q.result.sort((x,y)=>x.order-y.order);init()};t.onabort=()=>say('저장된 목록을 읽지 못했습니다.')}catch(e){db=null;say('이 브라우저에서는 목록이 저장되지 않습니다.');init()}
+try{navigator.storage.persist()}catch(e){}})();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+let ip=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();ip=e;$('install').hidden=false});
+$('install').onclick=()=>{if(ip)ip.prompt();ip=null;$('install').hidden=true};
+</script></body></html>
